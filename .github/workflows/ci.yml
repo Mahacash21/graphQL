@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Lint api and consumer
+        run: ruff check api consumer
+
+  integration:
+    name: Integration smoke test (full stack)
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and start the stack
+        run: docker compose up -d --build
+
+      - name: Wait for API health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fs http://localhost:8000/health > /dev/null; then
+              echo "API is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API never became healthy" && exit 1
+
+      - name: Query seeded data (read path)
+        run: |
+          RESP=$(curl -fs -X POST http://localhost:8000/graphql \
+            -H 'Content-Type: application/json' \
+            -d '{"query":"{ tasks { source elapsedMs items { title status } } }"}')
+          echo "$RESP"
+          echo "$RESP" | grep -q '"source"' || { echo "missing source field"; exit 1; }
+          echo "$RESP" | grep -q 'Explore GraphiQL' || { echo "seed data not found"; exit 1; }
+
+      - name: Verify cache hit on second read
+        run: |
+          RESP=$(curl -fs -X POST http://localhost:8000/graphql \
+            -H 'Content-Type: application/json' \
+            -d '{"query":"{ tasks { source items { title } } }"}')
+          echo "$RESP"
+          echo "$RESP" | grep -q 'redis-cache' || { echo "expected a cache hit"; exit 1; }
+
+      - name: Create a task and verify the full async write path
+        run: |
+          RESP=$(curl -fs -X POST http://localhost:8000/graphql \
+            -H 'Content-Type: application/json' \
+            -d '{"query":"mutation { createTask(title: \"CI smoke test\") { accepted taskId } }"}')
+          echo "$RESP"
+          echo "$RESP" | grep -q '"accepted": *true' || { echo "mutation not accepted"; exit 1; }
+
+          # Give the event time to flow: Kafka -> consumer -> Postgres -> cache invalidation
+          for i in $(seq 1 15); do
+            LIST=$(curl -fs -X POST http://localhost:8000/graphql \
+              -H 'Content-Type: application/json' \
+              -d '{"query":"{ tasks { items { title } } }"}')
+            if echo "$LIST" | grep -q 'CI smoke test'; then
+              echo "Task appeared after event processing — write path OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Task never appeared — consumer/write path broken"
+          echo "$LIST"
+          exit 1
+
+      - name: Dump service logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

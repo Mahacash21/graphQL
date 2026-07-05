@@ -1,0 +1,78 @@
+# Paste these into GraphiQL at http://localhost:8000/graphql
+# (Strawberry converts Python snake_case to GraphQL camelCase.)
+
+# 1. List all tasks. Run it TWICE and compare `source` + `elapsedMs`:
+#    first run = "postgres", second run = "redis-cache" and much faster.
+query AllTasks {
+  tasks {
+    source
+    elapsedMs
+    items {
+      id
+      title
+      description
+      status
+      createdAt
+    }
+  }
+}
+
+# 2. Filtered list (cached under its own key: tasks:TODO)
+query TodoTasks {
+  tasks(status: TODO) {
+    source
+    elapsedMs
+    items { id title status }
+  }
+}
+
+# 3. Create a task. This publishes TASK_CREATED to Kafka and returns
+#    instantly — the task appears once the consumer writes it (~ms later).
+#    Copy the taskId from the response for the operations below.
+mutation CreateTask {
+  createTask(title: "Learn Kafka", description: "Watch the event flow in Kafka UI") {
+    accepted
+    taskId
+    message
+  }
+}
+
+# 4. Fetch one task by id (replace the id!)
+query OneTask {
+  task(id: "PASTE-TASK-ID-HERE") {
+    source
+    elapsedMs
+    item { id title status updatedAt }
+  }
+}
+
+# 5. Move a task through its lifecycle (replace the id!)
+mutation StartTask {
+  updateTaskStatus(id: "PASTE-TASK-ID-HERE", status: IN_PROGRESS) {
+    accepted
+    message
+  }
+}
+
+mutation FinishTask {
+  updateTaskStatus(id: "PASTE-TASK-ID-HERE", status: DONE) {
+    accepted
+    message
+  }
+}
+
+# 6. Delete a task (replace the id!)
+mutation RemoveTask {
+  deleteTask(id: "PASTE-TASK-ID-HERE") {
+    accepted
+    message
+  }
+}
+
+# 7. Ask for exactly the fields you want — the core GraphQL idea.
+#    Try removing/adding fields and watch the response shape change.
+query MinimalList {
+  tasks {
+    items { title }
+  }
+}
